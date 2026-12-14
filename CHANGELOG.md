@@ -1,3 +1,12 @@
+## [0.3.1] - 2026-12-14
+
+### 📚 Documentation
+
+- Point readme badges at this fork
+
+### ⚙️ Miscellaneous Tasks
+
+- Keep latest tag for releases only
 ## [0.3.0] - 2026-12-14
 
 ### 🚀 Features
@@ -102,6 +111,8 @@
 - Shorten activity user names and tag edge docker builds
 - Add version-bump release script
 - Add commitlint and gitleaks git hooks
+- Prepare release v0.3.0
+- Replace upstream docker publish workflow
 ## [0.2.9] - 2026-05-06
 
 ### 🚀 Features
