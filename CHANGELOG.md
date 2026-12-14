@@ -1,3 +1,12 @@
+## [0.3.2] - 2026-12-14
+
+### 🚀 Features
+
+- Add AI_REASONING_EFFORT passthrough for openai-compatible
+
+### 🐛 Bug Fixes
+
+- Add AI_STRUCTURED_OUTPUTS opt-in for openai-compatible
 ## [0.3.1] - 2026-12-14
 
 ### 📚 Documentation
@@ -7,6 +16,7 @@
 ### ⚙️ Miscellaneous Tasks
 
 - Keep latest tag for releases only
+- Prepare release v0.3.1
 ## [0.3.0] - 2026-12-14
 
 ### 🚀 Features
