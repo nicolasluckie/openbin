@@ -20,6 +20,8 @@ vi.mock('../../lib/config.js', () => ({
     disableRateLimit: true,
     aiMock: true,
     photoStoragePath: '/tmp/photos',
+    maxPhotoSizeMb: 5,
+    maxAvatarSizeMb: 2,
     storageBackend: 'local',
     attachmentsEnabled: true,
   },
