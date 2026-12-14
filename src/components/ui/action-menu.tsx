@@ -1,6 +1,7 @@
 import { MoreHorizontal } from 'lucide-react';
 import { createContext, useCallback, useContext, useRef, useState } from 'react';
-import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { createPortal } from 'react-dom';
+import { Dialog, DialogContent, useDialogPortal } from '@/components/ui/dialog';
 import { useClickOutside } from '@/lib/useClickOutside';
 import { useIsMobile } from '@/lib/useIsMobile';
 import { cn } from '@/lib/utils';
@@ -24,6 +25,7 @@ export function ActionMenu({
   const ref = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
   const isMobile = useIsMobile();
+  const dialogPortal = useDialogPortal();
   // Skip the listener when closed or on mobile (mobile uses Dialog's own dismissal).
   // Closed-menu skipping matters in lists that render N menus (e.g. bin items).
   useClickOutside(ref, close, !open || isMobile);
@@ -46,14 +48,19 @@ export function ActionMenu({
       {isMobile ? (
         <>
           {trigger}
-          <Dialog open={open} onOpenChange={setOpen}>
-            <DialogContent
-              className="sm:hidden rounded-b-none rounded-t-[var(--radius-xl)] p-0 max-h-[60vh]"
-              flush
-            >
-              <div role="menu" className="py-1">{children}</div>
-            </DialogContent>
-          </Dialog>
+          {/* Portaled so the sheet escapes row transforms/stacking contexts (animated list rows
+              otherwise trap `fixed` positioning and z-index beneath the bottom nav). */}
+          {createPortal(
+            <Dialog open={open} onOpenChange={setOpen}>
+              <DialogContent
+                className="sm:hidden rounded-b-none rounded-t-[var(--radius-xl)] p-0 max-h-[60vh]"
+                flush
+              >
+                <div role="menu" className="py-1">{children}</div>
+              </DialogContent>
+            </Dialog>,
+            dialogPortal ?? document.body,
+          )}
         </>
       ) : (
         <div ref={ref} className="relative">
