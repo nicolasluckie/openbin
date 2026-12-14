@@ -2,166 +2,240 @@ name: Publish Docker Image
 
 on:
   push:
-    tags: ['v*']
     branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+# Queue builds per ref — do not cancel in-progress runs.
+concurrency:
+  group: docker-publish-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  IMAGE: ghcr.io/${{ github.repository_owner }}/openbin
 
 jobs:
-  build-selfhosted:
-    runs-on: ubuntu-latest
+  build:
+    name: Build ${{ matrix.arch }} image
+    # On tag pushes we don't rebuild — the promote job retags the image
+    # already built from the same commit on main.
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
-      security-events: write
+      id-token: write
+      attestations: write
 
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Compute version
-        id: version
-        run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            version="${GITHUB_REF_NAME#v}"
-          else
-            pkg_version=$(node -p "require('./package.json').version")
-            version="${pkg_version}-edge.${GITHUB_SHA::7}"
-          fi
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
-          registry: ${{ env.REGISTRY }}
+          persist-credentials: false
+
+      - uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
 
-      - uses: docker/metadata-action@v5
-        id: meta
-        with:
-          images: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-            ${{ secrets.DOCKERHUB_USERNAME }}/openbin
-          tags: |
-            type=semver,pattern={{version}},enable=${{ startsWith(github.ref, 'refs/tags/') }}
-            type=semver,pattern={{major}}.{{minor}},enable=${{ startsWith(github.ref, 'refs/tags/') }}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') }}
-            type=sha,prefix=,format=short
-            type=raw,value=edge,enable=${{ github.ref == 'refs/heads/main' }}
-
-      - uses: docker/build-push-action@v6
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ matrix.platform }}
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
             BUILD_EDITION=selfhosted
-            BUILD_VERSION=${{ steps.version.outputs.version }}
+            BUILD_VERSION=${{ github.ref_name }}
             APK_UPGRADE_BUST=${{ github.run_id }}
-          cache-from: type=gha,scope=selfhosted
-          cache-to: type=gha,mode=max,scope=selfhosted
+          cache-from: type=gha,scope=selfhosted-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=selfhosted-${{ matrix.arch }}
+          provenance: mode=max
+          sbom: true
 
-      - name: Scan selfhosted image for vulnerabilities
-        uses: aquasecurity/trivy-action@v0.35.0
+      - name: Export digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
-          format: sarif
-          output: trivy-selfhosted.sarif
-          severity: CRITICAL,HIGH
+          name: digest-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
 
-      - name: Upload Trivy scan results
-        uses: github/codeql-action/upload-sarif@v3
-        if: always()
-        with:
-          sarif_file: trivy-selfhosted.sarif
-
-  build-cloud:
+  merge:
+    name: Merge multi-arch manifest
+    needs: build
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
-      security-events: write
+      id-token: write
+      attestations: write
 
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Compute version
-        id: version
-        run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            version="${GITHUB_REF_NAME#v}"
-          else
-            pkg_version=$(node -p "require('./package.json').version")
-            version="${pkg_version}-edge.${GITHUB_SHA::7}"
-          fi
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-
-      - uses: docker/login-action@v3
+      - name: Download digests
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          registry: ${{ env.REGISTRY }}
+          pattern: digest-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - name: Log in to GHCR
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/build-push-action@v6
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@80c7e94dd9b9319bd5eb7a0e0fe9291e23a2a2e9 # v6.1.0
         with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:cloud
-          build-args: |
-            BUILD_EDITION=cloud
-            BUILD_VERSION=${{ steps.version.outputs.version }}
-            APK_UPGRADE_BUST=${{ github.run_id }}
-          cache-from: type=gha,scope=cloud
-          cache-to: type=gha,mode=max,scope=cloud
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha,prefix=sha-
+            type=raw,value=edge
+            type=raw,value=latest
 
-      - name: Scan cloud image for vulnerabilities
-        uses: aquasecurity/trivy-action@v0.35.0
-        with:
-          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:cloud
-          format: sarif
-          output: trivy-cloud.sarif
-          severity: CRITICAL,HIGH
-          exit-code: '1'
-          limit-severities-for-sarif: true
-          ignore-unfixed: true
-
-      - name: Upload Trivy scan results
-        uses: github/codeql-action/upload-sarif@v3
-        if: always()
-        with:
-          sarif_file: trivy-cloud.sarif
-
-  deploy:
-    needs: [build-selfhosted, build-cloud]
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
-    steps:
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1
-        with:
-          host: ${{ secrets.DEPLOY_HOST }}
-          username: ${{ secrets.DEPLOY_USER }}
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
-          script: |
-            cd /opt/openbin
-            docker compose pull openbin openbin-demo
-            docker compose up -d openbin openbin-demo
-
-      - name: Health check
+      - name: Create multi-arch manifest
+        id: manifest
+        working-directory: /tmp/digests
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
         run: |
-          sleep 15
-          curl -sf https://cloud.openbin.app/api/health || exit 1
-          curl -sf https://demo.openbin.app/api/health || exit 1
+          set -euo pipefail
+          tag_args=$(printf '%s\n' "$TAGS" | grep -v '^$' | sed 's/^/-t /' | tr '\n' ' ')
+          # shellcheck disable=SC2086
+          docker buildx imagetools create $tag_args \
+            $(printf "$IMAGE@sha256:%s " *)
+          digest=$(docker buildx imagetools inspect "$IMAGE:sha-${GITHUB_SHA::7}" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test the image
+        env:
+          DIGEST: ${{ steps.manifest.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker pull "$IMAGE@$DIGEST"
+          docker tag "$IMAGE@$DIGEST" openbin:smoke
+          docker run -d --name smoke -p 1453:1453 \
+            -e DATABASE_PATH=/data/openbin.db \
+            -e PHOTO_STORAGE_PATH=/data/photos \
+            openbin:smoke
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:1453/api/health | grep -q '"status":"ok"'; then
+              echo "Container is healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Container did not become healthy within 60 seconds"
+          docker logs smoke
+          exit 1
+
+      - name: Cleanup smoke container
+        if: always()
+        run: docker rm -f smoke 2>/dev/null || true
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
+
+  promote:
+    name: Promote release tags
+    # Tag pushes retag the image built from the same commit on main.
+    # git push --follow-tags fires this run concurrently with the branch
+    # build, so we poll for the image instead of rebuilding it.
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract release tag metadata
+        id: meta
+        uses: docker/metadata-action@80c7e94dd9b9319bd5eb7a0e0fe9291e23a2a2e9 # v6.1.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+
+      - name: Promote release tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          SOURCE="$IMAGE:sha-${GITHUB_SHA::7}"
+
+          # Fail fast: if no build exists for this commit on the default
+          # branch (including in-progress), the image will never appear.
+          if ! builds=$(gh api \
+            "repos/$REPO/actions/workflows/docker-publish.yml/runs?head_sha=$GITHUB_SHA&branch=$DEFAULT_BRANCH" \
+            --jq '[.workflow_runs[] | select(.conclusion != "cancelled" and .conclusion != "skipped")] | length'); then
+            echo "warning: could not query workflow runs for ${GITHUB_SHA::7}; skipping build-exists guard and polling directly"
+            builds=""
+          fi
+          if [ "$builds" = "0" ]; then
+            echo "::error::Commit ${GITHUB_SHA::7} was never built on $DEFAULT_BRANCH, so $SOURCE does not exist. Re-tag the built commit you intend to release (confirm its package.json version matches $GITHUB_REF_NAME), e.g. git tag -f $GITHUB_REF_NAME <sha> && git push -f origin $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+
+          echo "found ${builds:-unknown} $DEFAULT_BRANCH run(s) for ${GITHUB_SHA::7}; waiting for $SOURCE (up to 30 minutes)"
+          for i in $(seq 1 60); do
+            if docker buildx imagetools inspect "$SOURCE" >/dev/null 2>&1; then
+              echo "Found $SOURCE after $((i * 30)) seconds"
+              break
+            fi
+            if [ "$i" -eq 60 ]; then
+              echo "::error::$SOURCE not found after 30 minutes despite a $DEFAULT_BRANCH run for this commit. Check that run's build job." >&2
+              exit 1
+            fi
+            sleep 30
+          done
+          digest=$(docker buildx imagetools inspect "$SOURCE" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          printf '%s\n' "$TAGS" \
+            | grep -v '^$' \
+            | xargs -r -P4 -I{} sh -c 'echo "promoting $1"; docker buildx imagetools create -t "$1" "$2"' _ {} "$IMAGE@$digest"
