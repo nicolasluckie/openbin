@@ -2,7 +2,7 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import type { LanguageModel } from 'ai';
+import { defaultSettingsMiddleware, type LanguageModel, wrapLanguageModel } from 'ai';
 import type { AiProviderConfig } from './aiCaller.js';
 import { AiAnalysisError } from './aiErrors.js';
 
@@ -53,7 +53,18 @@ export function createSdkModel(config: AiProviderConfig, customFetch?: typeof gl
         fetch: customFetch,
         supportsStructuredOutputs: process.env.AI_STRUCTURED_OUTPUTS === 'true',
       });
-      return provider(config.model);
+      const model = provider(config.model);
+      // AI_REASONING_EFFORT (e.g. 'none') is passed through as reasoning_effort,
+      // which Ollama's OpenAI-compatible endpoint honors for disabling chain-of-
+      // thought on reasoning models like gemma4/qwen3 (native think=false is ignored there).
+      const reasoningEffort = process.env.AI_REASONING_EFFORT;
+      if (!reasoningEffort) return model;
+      return wrapLanguageModel({
+        model,
+        middleware: defaultSettingsMiddleware({
+          settings: { providerOptions: { openaiCompatible: { reasoningEffort } } },
+        }),
+      });
     }
     default:
       throw new AiAnalysisError('PROVIDER_ERROR', `Unknown provider: ${(config as AiProviderConfig).provider}`);
