@@ -42,11 +42,16 @@ export function createSdkModel(config: AiProviderConfig, customFetch?: typeof gl
       if (!config.endpointUrl) {
         throw new AiAnalysisError('NETWORK_ERROR', 'endpointUrl is required for openai-compatible provider');
       }
+      // AI_STRUCTURED_OUTPUTS=true enables server-side JSON schema enforcement
+      // (response_format: json_schema). Needed for reasoning models (e.g. gemma,
+      // qwen3) whose free-form JSON output does not match the schema. Off by
+      // default because some OpenAI-compatible gateways reject json_schema.
       const provider = createOpenAICompatible({
         name: 'openai-compatible',
         baseURL: config.endpointUrl,
         apiKey: config.apiKey,
         fetch: customFetch,
+        supportsStructuredOutputs: process.env.AI_STRUCTURED_OUTPUTS === 'true',
       });
       return provider(config.model);
     }
