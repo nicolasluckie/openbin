@@ -2,7 +2,7 @@ import type { Express } from 'express';
 import request from 'supertest';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../index.js';
-import { createTestLocation, createTestUser, joinTestLocation } from './helpers.js';
+import { createTestLocation, createTestUser, joinTestLocation, makeAdmin } from './helpers.js';
 
 let app: Express;
 
@@ -23,7 +23,15 @@ describe('POST /api/locations', () => {
     expect(res.body.name).toBe('My Home');
     expect(res.body.role).toBe('admin');
     expect(res.body.member_count).toBe(1);
-    expect(res.body.invite_code).toBeDefined();
+  });
+
+  it('returns the invite code only to app admins', async () => {
+    const { token, user } = await createTestUser(app);
+    const plain = await request(app).post('/api/locations').set('Authorization', `Bearer ${token}`).send({ name: 'Plain' });
+    expect(plain.body.invite_code).toBeUndefined();
+    makeAdmin(user.id);
+    const admin = await request(app).post('/api/locations').set('Authorization', `Bearer ${token}`).send({ name: 'Admin' });
+    expect(admin.body.invite_code).toBeDefined();
   });
 
   it('returns 422 for missing name', async () => {
@@ -262,8 +270,9 @@ describe('DELETE /api/locations/:id/members/:userId', () => {
 });
 
 describe('POST /api/locations/:id/regenerate-invite', () => {
-  it('admin can regenerate invite code', async () => {
-    const { token } = await createTestUser(app);
+  it('app admin can regenerate invite code', async () => {
+    const { token, user } = await createTestUser(app);
+    makeAdmin(user.id);
     const location = await createTestLocation(app, token);
     const oldCode = location.invite_code;
 
@@ -274,6 +283,20 @@ describe('POST /api/locations/:id/regenerate-invite', () => {
     expect(res.status).toBe(200);
     expect(res.body.inviteCode).toBeDefined();
     expect(res.body.inviteCode).not.toBe(oldCode);
+  });
+
+  it('location admin who is not an app admin cannot regenerate or see the invite code', async () => {
+    const { token } = await createTestUser(app);
+    const location = await createTestLocation(app, token);
+
+    const list = await request(app).get('/api/locations').set('Authorization', `Bearer ${token}`);
+    expect(list.body.results[0].role).toBe('admin');
+    expect(list.body.results[0].invite_code).toBeUndefined();
+
+    const res = await request(app)
+      .post(`/api/locations/${location.id}/regenerate-invite`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(403);
   });
 
   it('non-admin cannot regenerate', async () => {

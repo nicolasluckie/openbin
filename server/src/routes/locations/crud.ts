@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { d, generateUuid, query, withTransaction } from '../../db.js';
 import { computeChanges } from '../../lib/activityLog.js';
 import { asyncHandler } from '../../lib/asyncHandler.js';
-import { isLocationAdmin } from '../../lib/binAccess.js';
+import { isAppAdmin, isLocationAdmin } from '../../lib/binAccess.js';
 import { ForbiddenError, NotFoundError, PlanRestrictedError, ValidationError } from '../../lib/httpErrors.js';
 import { generateInviteCode } from '../../lib/inviteCode.js';
 import { getEffectiveMemberRole, getFeatureMap, invalidateOverLimitCache, type PlanTier } from '../../lib/planGate.js';
@@ -13,6 +13,7 @@ const router = Router();
 
 // GET /api/locations — list user's locations
 router.get('/', asyncHandler(async (req, res) => {
+  const canInvite = await isAppAdmin(req.user!.id);
   const result = await query(
     `SELECT l.id, l.name, l.created_by, l.invite_code, l.activity_retention_days, l.trash_retention_days, l.app_name, l.term_bin, l.term_location, l.term_area, l.default_join_role, l.created_at, l.updated_at,
             lm.role,
@@ -31,7 +32,7 @@ router.get('/', asyncHandler(async (req, res) => {
       id: row.id,
       name: row.name,
       created_by: row.created_by,
-      invite_code: row.role === 'admin' ? row.invite_code : undefined,
+      invite_code: canInvite ? row.invite_code : undefined,
       activity_retention_days: row.activity_retention_days,
       trash_retention_days: row.trash_retention_days,
       app_name: row.app_name,
@@ -120,7 +121,7 @@ router.post('/', asyncHandler(async (req, res) => {
     id: location.id,
     name: location.name,
     created_by: req.user!.id,
-    invite_code: location.invite_code,
+    invite_code: (await isAppAdmin(req.user!.id)) ? location.invite_code : undefined,
     activity_retention_days: location.activity_retention_days,
     trash_retention_days: location.trash_retention_days,
     app_name: location.app_name,
@@ -261,7 +262,7 @@ router.put('/:id', asyncHandler(async (req, res) => {
     id: location.id,
     name: location.name,
     created_by: location.created_by,
-    invite_code: location.invite_code,
+    invite_code: (await isAppAdmin(req.user!.id)) ? location.invite_code : undefined,
     activity_retention_days: location.activity_retention_days,
     trash_retention_days: location.trash_retention_days,
     app_name: location.app_name,

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { d, generateUuid, query, withTransaction } from '../../db.js';
 import { asyncHandler } from '../../lib/asyncHandler.js';
-import { isLocationAdmin, verifyLocationMembership } from '../../lib/binAccess.js';
+import { isAppAdmin, verifyLocationMembership } from '../../lib/binAccess.js';
 import { ConflictError, ForbiddenError, NotFoundError, PlanRestrictedError, ValidationError } from '../../lib/httpErrors.js';
 import { generateInviteCode } from '../../lib/inviteCode.js';
 import { countNonViewerMembers } from '../../lib/memberCounts.js';
@@ -101,12 +101,12 @@ router.post('/join', asyncHandler(async (req, res) => {
   });
 }));
 
-// POST /api/locations/:id/regenerate-invite — new invite code (admin only)
+// POST /api/locations/:id/regenerate-invite — new invite code (app admin only)
 router.post('/:id/regenerate-invite', asyncHandler(async (req, res) => {
   const { id } = req.params;
 
-  if (!await isLocationAdmin(id, req.user!.id)) {
-    throw new ForbiddenError('Only admins can regenerate invite codes');
+  if (!await isAppAdmin(req.user!.id)) {
+    throw new ForbiddenError('Only app admins can regenerate invite codes');
   }
 
   const newCode = generateInviteCode();

@@ -59,7 +59,10 @@ export async function createTestLocation(app: Express, token: string, name?: str
     .set('Authorization', `Bearer ${token}`)
     .send({ name: name ?? `Test Location ${Date.now()}` });
 
-  return res.body as {
+  // The API only exposes invite codes to app admins; tests need one to join other users.
+  const invite_code = (getDb().prepare('SELECT invite_code FROM locations WHERE id = ?').get(res.body.id) as { invite_code: string } | undefined)?.invite_code ?? res.body.invite_code;
+
+  return { ...res.body, invite_code } as {
     id: string;
     name: string;
     invite_code: string;

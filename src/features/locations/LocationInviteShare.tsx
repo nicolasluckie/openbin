@@ -13,6 +13,7 @@ import { Disclosure } from '@/components/ui/disclosure';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
 import { Tooltip } from '@/components/ui/tooltip';
+import { useAuth } from '@/lib/auth';
 import { getQRCodeStyling, rawQrToDataURL } from '@/lib/qr';
 import { cn, getErrorMessage } from '@/lib/utils';
 import type { Location } from '@/types';
@@ -32,7 +33,8 @@ export function LocationInviteShare({ location, variant = 'card' }: LocationInvi
   const [regenerating, setRegenerating] = useState(false);
   const [confirmRegenerate, setConfirmRegenerate] = useState(false);
 
-  const isAdmin = location.role === 'admin';
+  const { user } = useAuth();
+  const isAdmin = !!user?.isAdmin;
   const inviteCode = location.invite_code;
   const inviteLink = useMemo(
     () => (inviteCode ? `${window.location.origin}/register?invite=${encodeURIComponent(inviteCode)}` : ''),

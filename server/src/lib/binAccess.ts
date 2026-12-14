@@ -115,6 +115,13 @@ export async function getMemberRole(locationId: string, userId: string): Promise
   return result.rows.length > 0 ? result.rows[0].role : null;
 }
 
+/** Check whether a user has the app-wide admin flag (users.is_admin) */
+export async function isAppAdmin(userId: string): Promise<boolean> {
+  const result = await query<{ is_admin: number | boolean }>('SELECT is_admin FROM users WHERE id = $1', [userId]);
+  const flag = result.rows[0]?.is_admin;
+  return flag === 1 || flag === true;
+}
+
 /** Check if a user is an admin of a location */
 export async function isLocationAdmin(locationId: string, userId: string): Promise<boolean> {
   return (await getMemberRole(locationId, userId)) === 'admin';
